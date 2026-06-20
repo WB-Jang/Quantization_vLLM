@@ -1,8 +1,14 @@
+import logging
 import os
 from dataclasses import dataclass, field
+
 from dotenv import load_dotenv
 
 load_dotenv()
+
+log = logging.getLogger(__name__)
+
+_LOCAL = os.getenv("LOCAL_MODE", "0").strip().lower() in ("1", "true", "yes")
 
 
 @dataclass
@@ -22,7 +28,6 @@ class RunPodConfig:
     volume_in_gb: int = 200
     image_name: str = "runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04"
     pod_name: str = "llama-korean-quantization"
-    # SSH connection timeout settings
     ssh_timeout: int = 300
     pod_ready_timeout: int = 600
 
@@ -30,7 +35,7 @@ class RunPodConfig:
 @dataclass
 class QuantizationConfig:
     # Calibration dataset
-    calibration_dataset: str = "wikitext"
+    calibration_dataset: str = "Salesforce/wikitext"
     calibration_dataset_config: str = "wikitext-2-raw-v1"
     calibration_samples: int = 512
     sequence_length: int = 2048
@@ -65,6 +70,16 @@ class QuantizationConfig:
 
     # SqueezeLLM
     squeezellm_bits: int = 4
+
+    def __post_init__(self):
+        if _LOCAL:
+            self.calibration_samples = int(os.getenv("LOCAL_CALIB_SAMPLES", "128"))
+            self.sequence_length = int(os.getenv("LOCAL_SEQ_LEN", "512"))
+            log.info(
+                "[LOCAL_MODE] calibration_samples=%d  sequence_length=%d",
+                self.calibration_samples,
+                self.sequence_length,
+            )
 
 
 model_config = ModelConfig()
