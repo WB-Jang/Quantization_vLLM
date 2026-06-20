@@ -29,12 +29,14 @@ WORKDIR /app
 
 # Dependency layer — rebuilt only when pyproject.toml or poetry.lock changes
 COPY pyproject.toml poetry.lock* ./
-# gptqmodel needs torch present at build time; install it after the venv has torch
+# gptqmodel needs torch present at build time; install it after the venv has torch.
+# constraints.txt로 gptqmodel 설치 중 torch/transformers가 cu130 / 5.x로 끌려 올라가는 것을 차단한다
+# (베이스 이미지는 CUDA 12.4이므로 torch는 반드시 cu124여야 bitsandbytes/vllm이 동작).
 RUN poetry install --no-root --without gptq \
-    && poetry run pip install --no-build-isolation "gptqmodel>=2.0.0" \
-    && CUDA_VER=$(poetry run python -c "import torch; print(torch.version.cuda.replace('.',''))") \
-    && poetry run pip install --index-url "https://download.pytorch.org/whl/cu${CUDA_VER}" torchvision \
-    && rm -rf "$POETRY_CACHE_DIR"
+    && printf 'torch==2.6.0\ntorchvision==0.21.0\ntransformers==4.51.3\n' > /tmp/constraints.txt \
+    && poetry run pip install --no-build-isolation -c /tmp/constraints.txt "gptqmodel>=2.0.0,<3.0.0" \
+    && poetry run pip install --index-url "https://download.pytorch.org/whl/cu124" torchvision==0.21.0 \
+    && rm -rf "$POETRY_CACHE_DIR" /tmp/constraints.txt
 
 # Source code
 COPY . .
