@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""Perplexity evaluation: base FP16 vs. quantized variants on wikitext-2 test set."""
+
+import gc
+import json
+import logging
+import math
+import multiprocessing as mp
+import os
+import sys
+import time
+from pathlib import Path
+
+import torch
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+log = logging.getLogger(__name__)
+
+MODEL_ID = "MLP-KTLim/llama-3-Korean-Bllossom-8B"
+QUANT_DIR = Path("/app/quantized_models")
+RESULT_PATH = Path("/app/quantized_models/perplexity_results.json")
+
+# Sliding-window settings: 512 tokens/window, stride 256
+# Total eval budget: 4096 tokens (fast but statistically sound)
+EVAL_TOKENS = 4096
+MAX_LEN = 512
+STRIDE = 256
+
+
+# ─── helpers ─────────────────────────────────────────────────────────────────
+
+def free_gpu():
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+        torch.cuda.synchronize()
+
+
+def gpu_mem_used_gb():
+    if not torch.cuda.is_available():
+        return 0.0
+    return torch.cuda.memory_allocated(0) / 1e9
+
+
+def load_eval_tokens(tokenizer, n=EVAL_TOKENS):
+    from datasets import load_dataset
+    ds = load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1", split="test")
+    text = "\n\n".join(t for t in ds["text"] if t.strip())
+    ids = tokenizer(text, return_tensors="pt", add_special_tokens=False)["input_ids"][0]
+    return ids[:n]
+
+
+def compute_perplexity(model, input_ids, max_len=MAX_LEN, stride=STRIDE):
+    # Put inputs on the same device as the first parameter
+    first_dev = next(model.parameters()).device
+    seq_len = input_ids.size(0)
+    nlls, prev_end = [], 0
+
+    for begin in range(0, seq_len, stride):
+        end = min(begin + max_len, seq_len)
+        trg_len = end - prev_end
+        chunk = input_ids[begin:end].unsqueeze(0).to(first_dev)
+        labels = chunk.clone()
+        labels[:, :-trg_len] = -100  # mask context tokens from loss
+
+        with torch.no_grad():
+            loss = model(chunk, labels=labels).loss
+        nlls.append(loss.float().cpu())
+        prev_end = end
+        if end == seq_len:
+            break
+
+    return math.exp(torch.stack(nlls).mean().item())
+
+
+# ─── per-model loaders ────────────────────────────────────────────────────────
+
+def load_base():
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    tok = AutoTokenizer.from_pretrained(MODEL_ID)
+    mdl = AutoModelForCausalLM.from_pretrained(
+        MODEL_ID,
+        torch_dtype=torch.float16,
+        device_map="auto",
+        max_memory={0: "7GiB", "cpu": "10GiB"},
+    )
+    mdl.eval()
+    return mdl, tok
+
+
+def load_awq():
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    path = str(QUANT_DIR / "MLP-KTLim--llama-3-Korean-Bllossom-8B_awq")
+    tok = AutoTokenizer.from_pretrained(path)
+    # transformers 4.51 auto-detects awq via config.quantization_config
+    mdl = AutoModelForCausalLM.from_pretrained(
+        path,
+        torch_dtype=torch.float16,
+        device_map="cuda",
+    )
+    mdl.eval()
+    return mdl, tok
+
+
+def load_gptq():
+    from gptqmodel import GPTQModel
+    from transformers import AutoTokenizer
+    path = str(QUANT_DIR / "MLP-KTLim--llama-3-Korean-Bllossom-8B_gptq")
+    tok = AutoTokenizer.from_pretrained(path)
+    # GPTQModel.load returns a model with standard HF forward interface
+    mdl = GPTQModel.load(path, device="cuda:0")
+    mdl.eval()
+    return mdl, tok
+
+
+def load_fp8():
+    import llmcompressor  # registers compressed-tensors handler in transformers  # noqa: F401
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    path = str(QUANT_DIR / "MLP-KTLim--llama-3-Korean-Bllossom-8B_fp8")
+    tok = AutoTokenizer.from_pretrained(path)
+    mdl = AutoModelForCausalLM.from_pretrained(
+        path,
+        torch_dtype=torch.bfloat16,
+        device_map="auto",
+        max_memory={0: "7GiB", "cpu": "10GiB"},
+    )
+    mdl.eval()
+    return mdl, tok
+
+
+def load_int8():
+    import llmcompressor  # noqa: F401
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    path = str(QUANT_DIR / "MLP-KTLim--llama-3-Korean-Bllossom-8B_int8_w8a8")
+    tok = AutoTokenizer.from_pretrained(path)
+    mdl = AutoModelForCausalLM.from_pretrained(
+        path,
+        torch_dtype=torch.bfloat16,
+        device_map="auto",
+        max_memory={0: "7GiB", "cpu": "10GiB"},
+    )
+    mdl.eval()
+    return mdl, tok
+
+
+def load_bnb():
+    from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
+    cfg = BitsAndBytesConfig(
+        load_in_4bit=True,
+        bnb_4bit_quant_type="nf4",
+        bnb_4bit_use_double_quant=True,
+        bnb_4bit_compute_dtype=torch.bfloat16,
+    )
+    tok = AutoTokenizer.from_pretrained(MODEL_ID)
+    mdl = AutoModelForCausalLM.from_pretrained(
+        MODEL_ID,
+        quantization_config=cfg,
+        device_map="cuda",
+    )
+    mdl.eval()
+    return mdl, tok
+
+
+# ─── evaluation harness ───────────────────────────────────────────────────────
+
+MODELS = [
+    ("base_fp16",  "Base (FP16)",     "~16.0 GB",  load_base),
+    ("awq_int4",   "AWQ INT4",        "~5.4 GB",   load_awq),
+    ("gptq_int4",  "GPTQ INT4",       "~5.4 GB",   load_gptq),
+    ("fp8",        "FP8 Dynamic",     "~8.5 GB",   load_fp8),
+    ("int8_w8a8",  "INT8 W8A8",       "~8.5 GB",   load_int8),
+    ("bnb_nf4",    "BnB NF4",         "~5.0 GB*",  load_bnb),
+]
+
+LOAD_FN_MAP = {key: fn for key, _, _, fn in MODELS}
+DISK_SIZE_MAP = {key: sz for key, _, sz, _ in MODELS}
+LABEL_MAP = {key: lbl for key, lbl, _, _ in MODELS}
+
+
+def _subprocess_worker(key, queue):
+    """Runs inside a spawned process — gets a fresh CUDA context."""
+    load_fn = LOAD_FN_MAP[key]
+    label = LABEL_MAP[key]
+    disk_size = DISK_SIZE_MAP[key]
+
+    free_gpu()
+    vram_before = gpu_mem_used_gb()
+    t_load = time.perf_counter()
+    try:
+        model, tokenizer = load_fn()
+        load_s = round(time.perf_counter() - t_load, 1)
+        vram_delta = round(gpu_mem_used_gb() - vram_before, 2)
+        log.info("Loaded in %.1fs  |  VRAM used: +%.2f GB", load_s, vram_delta)
+
+        input_ids = load_eval_tokens(tokenizer)
+        log.info("Eval tokens: %d  |  windows: %d", input_ids.size(0),
+                 math.ceil(input_ids.size(0) / STRIDE))
+
+        t_eval = time.perf_counter()
+        ppl = compute_perplexity(model, input_ids)
+        eval_s = round(time.perf_counter() - t_eval, 1)
+
+        log.info("[%s] PPL=%.4f  eval=%.1fs", label, ppl, eval_s)
+        result = {
+            "status": "ok",
+            "perplexity": round(ppl, 4),
+            "disk_size": disk_size,
+            "load_time_s": load_s,
+            "eval_time_s": eval_s,
+            "vram_delta_gb": vram_delta,
+        }
+    except Exception as exc:
+        log.error("[%s] FAILED: %s", label, exc, exc_info=True)
+        result = {"status": "error", "error": str(exc), "disk_size": disk_size}
+
+    queue.put(result)
+
+
+def run_eval(key):
+    """Evaluate one model in an isolated subprocess for clean GPU state."""
+    label = LABEL_MAP[key]
+    log.info("=" * 60)
+    log.info("Evaluating: %s  (subprocess-isolated)", label)
+    log.info("=" * 60)
+
+    ctx = mp.get_context("spawn")
+    q = ctx.Queue()
+    p = ctx.Process(target=_subprocess_worker, args=(key, q))
+    p.start()
+    p.join()
+
+    if p.exitcode != 0:
+        return {"status": "error", "error": f"subprocess exited with code {p.exitcode}",
+                "disk_size": DISK_SIZE_MAP[key]}
+    return q.get()
+
+
+def print_report(results):
+    print("\n" + "=" * 76)
+    print("PERPLEXITY BENCHMARK  —  wikitext-2 test (lower PPL = better)")
+    print(f"Eval config: {EVAL_TOKENS} tokens, window={MAX_LEN}, stride={STRIDE}")
+    print("=" * 76)
+    print(f"{'Model':<18} {'Disk':>9} {'PPL':>9} {'VRAM Δ':>8} {'Load s':>8} {'Eval s':>8}")
+    print("-" * 76)
+
+    base_ppl = None
+    for key, label, disk_size, _ in MODELS:
+        r = results.get(key, {})
+        if r.get("status") == "ok":
+            ppl_val = r["perplexity"]
+            ppl_str = f"{ppl_val:.2f}"
+            if base_ppl is None:
+                base_ppl = ppl_val
+                delta_str = "(baseline)"
+            else:
+                delta = ppl_val - base_ppl
+                delta_str = f"+{delta:.2f}" if delta >= 0 else f"{delta:.2f}"
+            vram = f"{r.get('vram_delta_gb', '?'):.2f} GB"
+            load_s = f"{r.get('load_time_s', '?')}"
+            eval_s = f"{r.get('eval_time_s', '?')}"
+        else:
+            ppl_str = "ERROR"
+            delta_str = r.get("error", "")[:18]
+            vram = load_s = eval_s = "-"
+
+        print(f"{label:<18} {disk_size:>9} {ppl_str:>9} {vram:>8} {load_s:>8} {eval_s:>8}")
+
+    print("=" * 76)
+    print("* BnB NF4: in-memory estimate, loaded on-the-fly from HF cache")
+
+
+def main():
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--models", nargs="+", choices=list(LOAD_FN_MAP.keys()),
+                        default=list(LOAD_FN_MAP.keys()),
+                        help="Which models to evaluate (default: all)")
+    parser.add_argument("--merge", action="store_true",
+                        help="Load existing results JSON and update with new results")
+    args = parser.parse_args()
+
+    results = {}
+    if args.merge and RESULT_PATH.exists():
+        results = json.loads(RESULT_PATH.read_text())
+        log.info("Loaded %d existing results from %s", len(results), RESULT_PATH)
+
+    for key in args.models:
+        results[key] = run_eval(key)
+
+    print_report(results)
+
+    RESULT_PATH.write_text(json.dumps(results, indent=2, ensure_ascii=False))
+    log.info("Results saved → %s", RESULT_PATH)
+
+
+if __name__ == "__main__":
+    main()

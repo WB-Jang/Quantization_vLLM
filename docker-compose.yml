@@ -4,11 +4,23 @@ x-gpu-base: &gpu-base
     dockerfile: Dockerfile
   image: quantization-vllm:latest
   env_file: .env
+  environment:
+    - LOCAL_MODE=${LOCAL_MODE:-0}
+    - LOCAL_CALIB_SAMPLES=${LOCAL_CALIB_SAMPLES:-128}
+    - LOCAL_SEQ_LEN=${LOCAL_SEQ_LEN:-512}
+    - AWQ_DISK_OFFLOAD=${AWQ_DISK_OFFLOAD:-0}
   volumes:
     - ./quantized_models:/app/quantized_models
     - ./hf_cache:/app/hf_cache
+    # 코드 마운트 — 수정 시 rebuild 없이 즉시 반영 (마운트는 compose 실행 시점에만 적용; 이미지엔 영향 없음)
+    - ./quantize:/app/quantize
+    - ./serve:/app/serve
+    - ./eval:/app/eval
+    - ./main.py:/app/main.py
+    - ./config.py:/app/config.py
+    - ./runpod_connect.py:/app/runpod_connect.py
   ipc: host          # shared memory for CUDA tensors
-  shm_size: "8gb"
+  shm_size: "4gb"   # 8gb > WSL2 RAM → silently capped; 4gb is safe on both configs
   deploy:
     resources:
       reservations:
@@ -55,3 +67,11 @@ services:
       --skip-runpod
       --methods ${METHODS:-awq gptq fp8}
       --benchmark
+
+  # ── Perplexity evaluation ─────────────────────────────────────────────────
+  # Evaluates base FP16 + all quantized models on wikitext-2 test set.
+  # Results saved to ./quantized_models/perplexity_results.json (host-mounted)
+  eval-ppl:
+    <<: *gpu-base
+    command: >
+      poetry run python /app/eval/perplexity.py
