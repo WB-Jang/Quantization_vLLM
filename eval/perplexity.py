@@ -42,10 +42,29 @@ def gpu_mem_used_gb():
     return torch.cuda.memory_allocated(0) / 1e9
 
 
-def load_eval_tokens(tokenizer, n=EVAL_TOKENS):
+def load_eval_tokens(tokenizer, n=EVAL_TOKENS, dataset="wikitext2"):
     from datasets import load_dataset
-    ds = load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1", split="test")
-    text = "\n\n".join(t for t in ds["text"] if t.strip())
+    if dataset == "wikitext2":
+        ds = load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1", split="test")
+        text = "\n\n".join(t for t in ds["text"] if t.strip())
+    elif dataset == "korean_wiki":
+        # wikimedia/wikipedia ko — streaming으로 필요한 만큼만 로드
+        ds = load_dataset("wikimedia/wikipedia", "20231101.ko", split="train", streaming=True)
+        chunks = []
+        token_budget = n * 3          # 토큰:문자 비율 ~3 가정, 넉넉하게 확보
+        char_count = 0
+        for row in ds:
+            t = row["text"].strip()
+            if not t:
+                continue
+            chunks.append(t)
+            char_count += len(t)
+            if char_count >= token_budget:
+                break
+        text = "\n\n".join(chunks)
+    else:
+        raise ValueError(f"Unknown dataset: {dataset}")
+
     ids = tokenizer(text, return_tensors="pt", add_special_tokens=False)["input_ids"][0]
     return ids[:n]
 
@@ -177,7 +196,7 @@ DISK_SIZE_MAP = {key: sz for key, _, sz, _ in MODELS}
 LABEL_MAP = {key: lbl for key, lbl, _, _ in MODELS}
 
 
-def _subprocess_worker(key, queue):
+def _subprocess_worker(key, dataset, eval_tokens, queue):
     """Runs inside a spawned process — gets a fresh CUDA context."""
     load_fn = LOAD_FN_MAP[key]
     label = LABEL_MAP[key]
@@ -192,7 +211,7 @@ def _subprocess_worker(key, queue):
         vram_delta = round(gpu_mem_used_gb() - vram_before, 2)
         log.info("Loaded in %.1fs  |  VRAM used: +%.2f GB", load_s, vram_delta)
 
-        input_ids = load_eval_tokens(tokenizer)
+        input_ids = load_eval_tokens(tokenizer, n=eval_tokens, dataset=dataset)
         log.info("Eval tokens: %d  |  windows: %d", input_ids.size(0),
                  math.ceil(input_ids.size(0) / STRIDE))
 
@@ -216,16 +235,17 @@ def _subprocess_worker(key, queue):
     queue.put(result)
 
 
-def run_eval(key):
+def run_eval(key, dataset="wikitext2", eval_tokens=EVAL_TOKENS):
     """Evaluate one model in an isolated subprocess for clean GPU state."""
     label = LABEL_MAP[key]
     log.info("=" * 60)
-    log.info("Evaluating: %s  (subprocess-isolated)", label)
+    log.info("Evaluating: %s  [dataset=%s, tokens=%d]  (subprocess-isolated)",
+             label, dataset, eval_tokens)
     log.info("=" * 60)
 
     ctx = mp.get_context("spawn")
     q = ctx.Queue()
-    p = ctx.Process(target=_subprocess_worker, args=(key, q))
+    p = ctx.Process(target=_subprocess_worker, args=(key, dataset, eval_tokens, q))
     p.start()
     p.join()
 
@@ -235,17 +255,19 @@ def run_eval(key):
     return q.get()
 
 
-def print_report(results):
+def print_report(results, dataset="wikitext2", key_suffix=""):
+    ds_label = "wikitext-2 test" if dataset == "wikitext2" else "Korean Wikipedia"
     print("\n" + "=" * 76)
-    print("PERPLEXITY BENCHMARK  —  wikitext-2 test (lower PPL = better)")
+    print(f"PERPLEXITY BENCHMARK  —  {ds_label} (lower PPL = better)")
     print(f"Eval config: {EVAL_TOKENS} tokens, window={MAX_LEN}, stride={STRIDE}")
     print("=" * 76)
-    print(f"{'Model':<18} {'Disk':>9} {'PPL':>9} {'VRAM Δ':>8} {'Load s':>8} {'Eval s':>8}")
+    print(f"{'Model':<18} {'Disk':>9} {'PPL':>9} {'ΔPPL':>9} {'VRAM Δ':>8} {'Eval s':>8}")
     print("-" * 76)
 
     base_ppl = None
     for key, label, disk_size, _ in MODELS:
-        r = results.get(key, {})
+        rkey = key + key_suffix
+        r = results.get(rkey, {})
         if r.get("status") == "ok":
             ppl_val = r["perplexity"]
             ppl_str = f"{ppl_val:.2f}"
@@ -256,14 +278,12 @@ def print_report(results):
                 delta = ppl_val - base_ppl
                 delta_str = f"+{delta:.2f}" if delta >= 0 else f"{delta:.2f}"
             vram = f"{r.get('vram_delta_gb', '?'):.2f} GB"
-            load_s = f"{r.get('load_time_s', '?')}"
             eval_s = f"{r.get('eval_time_s', '?')}"
         else:
-            ppl_str = "ERROR"
-            delta_str = r.get("error", "")[:18]
-            vram = load_s = eval_s = "-"
+            ppl_str = delta_str = "ERROR"
+            vram = eval_s = "-"
 
-        print(f"{label:<18} {disk_size:>9} {ppl_str:>9} {vram:>8} {load_s:>8} {eval_s:>8}")
+        print(f"{label:<18} {disk_size:>9} {ppl_str:>9} {delta_str:>9} {vram:>8} {eval_s:>8}")
 
     print("=" * 76)
     print("* BnB NF4: in-memory estimate, loaded on-the-fly from HF cache")
@@ -275,9 +295,17 @@ def main():
     parser.add_argument("--models", nargs="+", choices=list(LOAD_FN_MAP.keys()),
                         default=list(LOAD_FN_MAP.keys()),
                         help="Which models to evaluate (default: all)")
+    parser.add_argument("--dataset", choices=["wikitext2", "korean_wiki"],
+                        default="wikitext2",
+                        help="Evaluation dataset (default: wikitext2)")
+    parser.add_argument("--eval-tokens", type=int, default=EVAL_TOKENS,
+                        help=f"Total tokens to evaluate (default: {EVAL_TOKENS})")
     parser.add_argument("--merge", action="store_true",
                         help="Load existing results JSON and update with new results")
     args = parser.parse_args()
+
+    # Korean 결과는 _ko suffix로 별도 키에 저장해 두 언어 결과를 한 JSON에 공존
+    key_suffix = "_ko" if args.dataset == "korean_wiki" else ""
 
     results = {}
     if args.merge and RESULT_PATH.exists():
@@ -285,9 +313,10 @@ def main():
         log.info("Loaded %d existing results from %s", len(results), RESULT_PATH)
 
     for key in args.models:
-        results[key] = run_eval(key)
+        results[key + key_suffix] = run_eval(key, dataset=args.dataset,
+                                             eval_tokens=args.eval_tokens)
 
-    print_report(results)
+    print_report(results, dataset=args.dataset, key_suffix=key_suffix)
 
     RESULT_PATH.write_text(json.dumps(results, indent=2, ensure_ascii=False))
     log.info("Results saved → %s", RESULT_PATH)
