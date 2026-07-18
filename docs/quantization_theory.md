@@ -40,7 +40,8 @@
 ## 3. 4비트 그룹 내부: AWQ < BnB NF4 < GPTQ (PPL 오름차순, 품질 내림차순)
 
 ### AWQ가 가장 우수한 이유
-- `quantize/awq.py`: **activation-aware scaling** — 캘리브레이션 데이터로 각 채널의
+- `quantize/awq.py`(현재는 llmcompressor의 `AWQModifier` 기반 — 예전 autoawq 패키지는
+  deprecated되어 교체했으나 알고리즘 자체는 동일): **activation-aware scaling** — 캘리브레이션 데이터로 각 채널의
   activation magnitude를 관찰해, "중요한"(salient) 채널의 가중치를 스케일 업한 뒤
   양자화하고 나중에 역스케일을 적용. 즉 양자화 손실이 큰 채널에 미리 보호막을 씌우는 방식.
 - 원 논문(Lin et al., 2023)의 핵심 주장이 정확히 이 벤치마크에서 재현됨: **AWQ는 GPTQ보다

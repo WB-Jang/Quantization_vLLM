@@ -10,8 +10,9 @@ python = ">=3.11,<3.13"
 # 상한이 없으면 gptqmodel이 torch 2.12+cu130 / transformers 5.x로 끌어올려 전체 스택이 깨짐.
 torch = { version = ">=2.6.0,<2.7.0", source = "pytorch-cuda" }
 vllm = ">=0.8.0,<0.9.0"
-# autoawq의 마지막 호환 버전은 4.51.3. transformers 4.54+는 PytorchGELUTanh를 제거해
-# autoawq import가 깨진다. vllm 0.8.x(>=4.51.1)·llmcompressor와의 교집합이 4.51.x.
+# 예전엔 autoawq(마지막 호환 4.51.3, transformers 4.54+에서 PytorchGELUTanh 제거로 깨짐)가
+# 상한의 이유였다. autoawq는 2025-05 archived되어 llmcompressor의 AWQModifier로 교체했으므로
+# 그 제약은 사라졌지만, vllm 0.8.x와의 검증된 조합을 유지하기 위해 상한은 그대로 둔다.
 transformers = ">=4.51.1,<4.52.0"
 datasets = ">=2.14.0"
 accelerate = ">=0.34.0"
@@ -21,15 +22,17 @@ tqdm = ">=4.66.0"
 psutil = ">=5.9.0"
 runpod = ">=1.7.0"
 paramiko = ">=3.4.0"
-autoawq = ">=0.2.7"
+requests = ">=2.31.0"
 bitsandbytes = ">=0.44.0"
+# AWQModifier가 여기 포함됨 (autoawq 패키지 대체) — 버전별로 import 경로가
+# llmcompressor.modifiers.awq 또는 .transform.awq로 갈리므로 quantize/awq.py가 둘 다 시도한다.
 llmcompressor = ">=0.4.0"
 aqlm = { version = ">=1.1.6", extras = ["gpu"] }
 # SqueezeLLM: install manually from source
 # squeezellm = { git = "https://github.com/SqueezeAILab/SqueezeLLM.git" }
 
-# gptqmodel requires torch as a build dep — installed via pip --no-build-isolation in Dockerfile
-# 상한 <3.0.0 필수: 7.x는 torch 2.8+/transformers 5.x 세대라 vllm/llmcompressor/autoawq와 공존 불가.
+# gptqmodel requires torch as a build dep — installed via pip --no-build-isolation (see runpod_connect.py)
+# 상한 <3.0.0 필수: 7.x는 torch 2.8+/transformers 5.x 세대라 vllm/llmcompressor와 공존 불가.
 [tool.poetry.group.gptq.dependencies]
 gptqmodel = ">=2.0.0,<3.0.0"
 

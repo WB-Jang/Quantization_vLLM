@@ -125,7 +125,6 @@ cp .env.example .env
 | `LOCAL_MODE` | 로컬 소형 GPU용 경량 캘리브레이션 (`1`/`0`) | `0` |
 | `LOCAL_CALIB_SAMPLES` | LOCAL_MODE 시 캘리브레이션 샘플 수 | `128` |
 | `LOCAL_SEQ_LEN` | LOCAL_MODE 시 시퀀스 길이 | `512` |
-| `AWQ_DISK_OFFLOAD` | AWQ 디스크 오프로딩 활성화 (`1`/`0`) | `0` |
 
 ---
 
@@ -224,15 +223,10 @@ LOCAL_MODE=1 METHODS="awq fp8" docker compose up quantize
 docker compose up quantize
 ```
 
-### AWQ 디스크 오프로딩 (최후 수단)
-
-WSL2 메모리 증설이 불가능한 경우, AWQ는 레이어별 가중치를 `/tmp/awq_offload`에 임시 저장합니다:
-
-```bash
-AWQ_DISK_OFFLOAD=1 LOCAL_MODE=1 METHODS="awq" docker compose up quantize
-```
-
-> **주의:** 디스크 오프로딩은 정확도에는 영향 없지만 레이어당 4~10초 추가 소요 — 전체 2~5시간 예상.
+> **AWQ는 이제 llmcompressor 기반**(`quantize/awq.py`, autoawq 대체)이라 FP8/INT8 W8A8과
+> 동일하게 `device_map="auto"` + `max_memory`로 GPU/CPU 오프로딩을 자동 처리합니다.
+> 별도의 `AWQ_DISK_OFFLOAD` 플래그는 더 이상 필요 없습니다 — WSL2 메모리가 부족하면
+> `LOCAL_MODE=1`로 캘리브레이션 자체를 줄이는 것이 우선입니다.
 
 ---
 
@@ -322,12 +316,27 @@ docker compose run --rm quantize \
   poetry run python main.py --methods fp8 int8_w8a8
 ```
 
-RunPod 실행 흐름:
-1. `RUNPOD_API_KEY`로 A100 Pod 생성
-2. SSH로 연결 후 의존성 설치
-3. 양자화 코드 업로드 및 실행
-4. 결과(`quantized_models/`) 다운로드
-5. Pod 자동 종료
+RunPod 실행 흐름 (Docker 이미지 빌드/푸시 없이 Poetry로 그 자리에서 설치):
+1. `RUNPOD_API_KEY`로 A100 Pod 생성 + SSH 연결
+2. 프로젝트 코드와 `pyproject.toml`/`poetry.lock`을 Pod에 업로드
+3. Pod에서 Poetry 설치 → `poetry install` (로컬/Docker와 동일한 의존성 재현)
+4. `poetry run python main.py --skip-runpod --methods ...` 실행
+5. 결과(`quantized_models/`) 다운로드 후 Pod 자동 종료
+
+### RunPod에서 상시 서빙 (예: gpt-oss-20b 같은 더 큰 모델)
+
+`--serve-remote`는 위와 동일하게 Pod을 띄우되 종료 전에 vLLM 서버를 포그라운드로 실행합니다:
+
+```bash
+# gpt-oss-20b는 이 프로젝트의 고정 vllm/transformers 버전보다 최신이 필요 —
+# poetry.lock을 건드리지 않고 이 세션에서만 상향 설치
+python main.py --serve-remote gpt_oss --remote-extra-pip "vllm>=0.10 transformers>=4.55"
+```
+
+실행하면 로그에 `http://<host>:<port>` 형태로 접속 주소가 출력됩니다. `serve/runpod_client.py`로
+호출하거나(`RUNPOD_POD_HOST`/`RUNPOD_POD_PORT` 환경변수 설정), 그냥 그 주소에 표준
+OpenAI 호환 요청(`/v1/completions`, `/v1/chat/completions`)을 보내면 됩니다.
+자세한 배경은 [`docs/runpod_plan.md`](docs/runpod_plan.md) 참고.
 
 ---
 
@@ -404,7 +413,7 @@ Quantization_vLLM/
 │                           #   - torchvision: torch의 CUDA 버전을 runtime 감지 후 매칭 설치
 ├── docker-compose.yml      # quantize / serve / benchmark 서비스 정의
 │                           #   - shm_size: "4gb" (WSL2 안전값)
-│                           #   - LOCAL_MODE / AWQ_DISK_OFFLOAD 환경변수 passthrough
+│                           #   - LOCAL_MODE 환경변수 passthrough
 ├── pyproject.toml          # Poetry 의존성 관리 (CUDA 토치 소스 포함, psutil 포함)
 ├── poetry.lock             # 고정된 의존성 버전 (git commit 권장)
 ├── .env                    # 실제 API 키 (git에 절대 커밋 금지)
@@ -452,9 +461,6 @@ free -h   # Mem total이 ~9.8GB인지 확인
 
 # 2. LOCAL_MODE로 캘리브레이션 파라미터 축소
 LOCAL_MODE=1 METHODS="awq" docker compose up quantize
-
-# 3. AWQ는 디스크 오프로딩 추가 가능 (매우 느림)
-AWQ_DISK_OFFLOAD=1 LOCAL_MODE=1 METHODS="awq" docker compose up quantize
 ```
 
 ### torchvision CUDA 버전 불일치

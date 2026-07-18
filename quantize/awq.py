@@ -1,76 +1,83 @@
 import logging
-import os
 
 from .base import ATTN_IMPL, BaseQuantizer
 
 log = logging.getLogger(__name__)
 
-_DISK_OFFLOAD = os.getenv("AWQ_DISK_OFFLOAD", "0").strip().lower() in ("1", "true", "yes")
-_OFFLOAD_DIR = os.getenv("AWQ_OFFLOAD_DIR", "/tmp/awq_offload")
-
 
 class AWQQuantizer(BaseQuantizer):
     """
-    Activation-aware Weight Quantization (INT4 W4A16).
-    Best quality INT4 format for vLLM. Requires calibration data.
+    Activation-aware Weight Quantization (INT4 W4A16) via llmcompressor.
+
+    autoawq 패키지는 2025-05에 archived되어 더 이상 유지보수되지 않는다(transformers
+    4.54+에서 PytorchGELUTanh 제거로 import 자체가 깨짐). vLLM 팀이 유지보수하는
+    llmcompressor의 AWQModifier로 교체했다 — activation-aware scaling 알고리즘은 동일하고,
+    FP8/INT8 W8A8과 동일한 oneshot() 경로를 공유해 코드 일관성도 높아진다.
     """
 
     method = "awq"
 
     def quantize(self):
-        from awq import AutoAWQForCausalLM
-        from transformers import AutoTokenizer
+        from datasets import Dataset
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+        try:
+            from llmcompressor import oneshot
+        except ImportError:
+            from llmcompressor.transformers import oneshot
+        from llmcompressor.modifiers.quantization import QuantizationModifier
+        # llmcompressor 버전에 따라 AWQModifier 위치가 다르다 — 둘 다 시도.
+        try:
+            from llmcompressor.modifiers.awq import AWQModifier
+        except ImportError:
+            from llmcompressor.modifiers.transform.awq import AWQModifier
 
         self._ensure_output_dir()
         self.check_memory_preflight()
+        samples, tokenizer = self._load_calibration_data()
 
-        # Load calibration data first so LOCAL_MODE settings are applied
-        samples, _ = self._load_calibration_data()
-        log.info("[AWQ] Calibration: %d samples, seq_len=%d", len(samples), self.qcfg.sequence_length)
+        # llmcompressor의 oneshot은 dataset 인자로 HF Dataset을 기대함(리스트 불가) — int8_w8a8.py와 동일 패턴.
+        calibration_ds = Dataset.from_dict({"text": samples}).map(
+            lambda s: tokenizer(s["text"], max_length=self.qcfg.sequence_length, truncation=True),
+            remove_columns=["text"],
+        )
 
         log.info("[AWQ] Loading model: %s  (attn=%s)", self.cfg.model_id, ATTN_IMPL)
-        model = AutoAWQForCausalLM.from_pretrained(
+        # max_memory로 GPU+CPU에만 배치 → accelerate의 disk 오프로딩을 차단한다.
+        # (compressed_tensors는 disk weights_map을 지원하지 않음.) CPU 초과분은 WSL swap이 받아줌.
+        model = AutoModelForCausalLM.from_pretrained(
             self.cfg.model_id,
+            device_map="auto",
+            max_memory={0: "7GiB", "cpu": "22GiB"},
+            torch_dtype="auto",
             token=self.cfg.hf_token,
-            low_cpu_mem_usage=True,
-            max_memory={0: "7GiB", "cpu": "8GiB"},
-            offload_folder=_OFFLOAD_DIR if _DISK_OFFLOAD else None,
-            offload_state_dict=_DISK_OFFLOAD,
             attn_implementation=ATTN_IMPL,
         )
-        if _DISK_OFFLOAD:
-            log.info("[AWQ] 디스크 오프로딩 활성화 → %s (느림)", _OFFLOAD_DIR)
 
-        tokenizer = AutoTokenizer.from_pretrained(
-            self.cfg.model_id,
-            token=self.cfg.hf_token,
-        )
+        # 그룹 크기는 W4A16(_ASYM) 프리셋 관례상 128로 고정된다(qcfg.awq_group_size 기본값과 일치).
+        # 다른 group_size가 필요하면 QuantizationScheme을 직접 구성해야 한다(현재 미지원).
+        scheme = "W4A16_ASYM" if self.qcfg.awq_zero_point else "W4A16"
+        recipe = [
+            AWQModifier(duo_scaling="both"),
+            QuantizationModifier(targets="Linear", scheme=scheme, ignore=["lm_head"]),
+        ]
 
-        quant_config = {
-            "zero_point": self.qcfg.awq_zero_point,
-            "q_group_size": self.qcfg.awq_group_size,
-            "w_bit": self.qcfg.awq_bits,
-            "version": "GEMM",
-        }
-
-        log.info("[AWQ] 양자화 실행 (bits=%d, group_size=%d)...", self.qcfg.awq_bits, self.qcfg.awq_group_size)
-        model.quantize(
-            tokenizer,
-            quant_config=quant_config,
-            calib_data=samples,           # LOCAL_MODE samples 설정 적용
-            max_calib_seq_len=self.qcfg.sequence_length,  # LOCAL_MODE seq_len 적용
+        log.info("[AWQ] 양자화 실행 (bits=%d, scheme=%s)...", self.qcfg.awq_bits, scheme)
+        oneshot(
+            model=model,
+            dataset=calibration_ds,
+            recipe=recipe,
+            max_seq_length=self.qcfg.sequence_length,
+            num_calibration_samples=len(samples),
         )
 
         log.info("[AWQ] 저장 → %s", self.output_dir)
-        import torch
-        torch.cuda.empty_cache()
-        model.save_quantized(str(self.output_dir))
+        model.save_pretrained(str(self.output_dir), save_compressed=True)
         tokenizer.save_pretrained(str(self.output_dir))
         log.info("[AWQ] 완료.")
 
     def get_vllm_kwargs(self) -> dict:
         return {
             "model": str(self.output_dir),
-            "quantization": "awq",
+            "quantization": "compressed-tensors",
             "dtype": "float16",
         }

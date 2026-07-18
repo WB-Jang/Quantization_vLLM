@@ -8,7 +8,6 @@ x-gpu-base: &gpu-base
     - LOCAL_MODE=${LOCAL_MODE:-0}
     - LOCAL_CALIB_SAMPLES=${LOCAL_CALIB_SAMPLES:-128}
     - LOCAL_SEQ_LEN=${LOCAL_SEQ_LEN:-512}
-    - AWQ_DISK_OFFLOAD=${AWQ_DISK_OFFLOAD:-0}
   volumes:
     - ./quantized_models:/app/quantized_models
     - ./hf_cache:/app/hf_cache

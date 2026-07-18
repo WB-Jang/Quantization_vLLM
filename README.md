@@ -18,7 +18,7 @@ vLLM으로 서빙하는 파이프라인. 로컬(RTX 4060 8GB / WSL2)과 RunPod A
 
 | 메서드 | 비트폭 | 구현 라이브러리 | 특징 |
 |--------|--------|----------------|------|
-| AWQ | W4A16 (INT4) | autoawq | Activation 기반 스케일 보정, 최고 품질 INT4 |
+| AWQ | W4A16 (INT4) | llmcompressor (AWQModifier) | Activation 기반 스케일 보정, 최고 품질 INT4 |
 | GPTQ | W4A16 (INT4) | gptqmodel | 레이어별 역 헤시안 최적화 |
 | FP8 Dynamic | W8A8 (FP8) | llmcompressor | 하드웨어 FP8 가속 (Ada Lovelace+) |
 | INT8 W8A8 | W8A8 (INT8) | llmcompressor | SmoothQuant, 가중치+활성화 동시 양자화 |
@@ -81,7 +81,6 @@ docker compose run --rm eval-ppl
 | `METHODS` | 양자화 메서드 목록 | `awq gptq fp8` |
 | `METHOD` | 서빙 메서드 | `awq` |
 | `LOCAL_MODE` | 로컬 소형 GPU 최적화 | `0` |
-| `AWQ_DISK_OFFLOAD` | AWQ 디스크 오프로딩 | `0` |
 
 **LOCAL_MODE=1** 시 캘리브레이션 자동 축소 (RTX 4060 8GB / WSL2 대응):
 
@@ -100,19 +99,24 @@ Quantization_vLLM/
 ├── docker-compose.yml      # quantize / serve / benchmark / eval-ppl 서비스
 ├── pyproject.toml          # 의존성 (torch cu124 버전 상한 포함)
 ├── config.py               # 모델·RunPod·양자화 설정
-├── main.py                 # 오케스트레이터 (양자화 + 서빙 진입점)
-├── runpod_connect.py       # RunPod Pod 생성 및 SSH 관리
+├── main.py                 # 오케스트레이터 (양자화 + 로컬/원격 서빙 진입점)
+├── runpod_connect.py       # RunPod Pod 생성/SSH/Poetry 설치 관리 (Docker 이미지 불필요)
 ├── quantize/
 │   ├── base.py             # BaseQuantizer (memory preflight, calibration, ATTN_IMPL)
-│   ├── awq.py
+│   ├── awq.py              # llmcompressor AWQModifier (autoawq 대체)
 │   ├── gptq.py
 │   ├── bnb.py
 │   ├── fp8.py
 │   ├── int8_w8a8.py
 │   ├── aqlm.py
-│   └── squeezellm.py
+│   ├── squeezellm.py
+│   ├── moe_fp8.py          # MoE(Mixtral 등) FP8 — RunPod 전용
+│   ├── gpt_oss.py          # gpt-oss-20b — 네이티브 MXFP4, 재양자화 없이 서빙
+│   └── experiments/
+│       └── gptq_calib_experiment.py
 ├── serve/
-│   └── vllm_server.py      # vLLM 추론 서버 + OpenAI API 래퍼
+│   ├── vllm_server.py      # vLLM 추론 서버 + OpenAI API 래퍼 (로컬)
+│   └── runpod_client.py    # RunPod Pod에서 띄운 서버 호출용 클라이언트
 └── eval/
     └── perplexity.py       # Perplexity 벤치마크 (subprocess 격리)
 ```
@@ -123,17 +127,20 @@ Quantization_vLLM/
 
 ```
 torch          2.6.0+cu124    # cu124 고정 — cu130 오염 방지
-transformers   4.51.3         # autoawq 마지막 호환 버전
+transformers   4.51.3         # vllm 0.8.x와 검증된 조합
 vllm           0.8.3
 gptqmodel      2.2.0          # <3.0.0 상한 필수
-autoawq        0.2.9
-llmcompressor  0.4.1
+llmcompressor  0.4.1          # AWQ/FP8/INT8 모두 이 라이브러리 하나로 처리 (AWQModifier 포함)
 bitsandbytes   0.49.2
 ```
 
 > **왜 상한이 필요한가?** gptqmodel 7.x는 torch 2.8+/transformers 5.x 세대라
-> vllm·autoawq·llmcompressor와 공존 불가. 상한 없이 설치하면 pip가 cu130 빌드의
+> vllm·llmcompressor와 공존 불가. 상한 없이 설치하면 pip가 cu130 빌드의
 > torch 2.12+를 끌어올려 전체 스택이 붕괴된다.
+>
+> **AWQ는 autoawq가 아니라 llmcompressor로 수행한다.** autoawq는 2025-05에 archived되어
+> 더 이상 유지보수되지 않는다(transformers 4.54+에서 import가 깨짐) — `quantize/awq.py`가
+> llmcompressor의 `AWQModifier`로 동일한 activation-aware scaling을 수행한다.
 
 ---
 
@@ -143,7 +150,6 @@ bitsandbytes   0.49.2
 |------|------|----------|
 | WSL2 RAM 12GB | Base/FP8/INT8 모델이 8GB VRAM 초과 → CPU 오프로딩 | `LOCAL_MODE=1`, `.wslconfig` memory=10GB |
 | RTX 4060 8GB | AQLM 양자화 불가 | RunPod A100 사용 |
-| AWQ 메모리 부족 | OOM 발생 시 | `AWQ_DISK_OFFLOAD=1` |
 | Perplexity OOM | 모델 간 GPU 메모리 미해제 | `eval/perplexity.py`는 subprocess spawn으로 격리 |
 
 ---
@@ -190,6 +196,13 @@ docker compose run --rm eval-ppl \
 3. **GPTQ 캘리브레이션 실험**: `quantize/experiments/gptq_calib_experiment.py` — GPTQ만
    LOCAL_MODE 기본값(128/512) 대신 원래 값(512/2048)으로, 필요시 `--desc-act`까지 켜서
    재양자화 후 PPL을 비교해 "캘리브레이션 축소 vs 알고리즘 한계" 가설을 분리 검증.
-4. **더 큰 모델 / MoE RunPod Serverless 서빙**: `runpod_serverless/`(handler.py, Dockerfile) +
-   `serve/runpod_client.py`, MoE용 `quantize/moe_fp8.py` 추가. 자세한 아키텍처, RAM/VRAM
-   추정치, 남은 수동 배포 단계는 [`docs/runpod_serverless_plan.md`](docs/runpod_serverless_plan.md) 참고.
+4. **더 큰 모델 / MoE RunPod 서빙**: `runpod_connect.py`가 Docker 이미지를 빌드/푸시하는
+   대신 **Poetry로 그 자리에서 의존성을 설치**하도록 바뀌었다(`main.py --serve-remote`).
+   MoE 재양자화는 `quantize/moe_fp8.py`(Mixtral 등, nn.Linear 전문가 아키텍처 전용). "더 큰
+   모델" 후보는 **gpt-oss-20b**로 정했는데, 이 모델은 이미 MXFP4로 사전 양자화되어 있고
+   전문가 가중치가 nn.Linear가 아니라 커스텀 파라미터라 우리 파이프라인으로 재양자화할 수
+   없다 — 그래서 `quantize/gpt_oss.py`는 재양자화 없이 그대로 서빙만 한다. 아키텍처,
+   RAM/VRAM 추정치는 [`docs/runpod_plan.md`](docs/runpod_plan.md) 참고.
+5. **AutoAWQ → llmcompressor 교체**: autoawq가 deprecated되어 `quantize/awq.py`를
+   llmcompressor의 `AWQModifier` 기반으로 재작성했다 (알고리즘은 동일, FP8/INT8과 동일한
+   oneshot() 경로 공유).

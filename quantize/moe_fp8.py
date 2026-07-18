@@ -19,7 +19,7 @@ Dense 모델(Llama-3-Korean-Bllossom-8B) 파이프라인과의 핵심 차이:
 3. 가중치 총량이 dense 8B보다 훨씬 크다 (예: Mixtral-8x7B는 활성 파라미터 ~13B이지만
    전체 저장 파라미터는 8개 전문가를 모두 담아야 하므로 ~47B → FP16 기준 ~94GB).
    RTX 4060 8GB로는 로드조차 불가능 — RunPod A100/H100 Pod에서만 실행 가능하다.
-   (자세한 RAM/VRAM 추정은 docs/runpod_serverless_plan.md 참고.)
+   (자세한 RAM/VRAM 추정은 docs/runpod_plan.md 참고.)
 
 이 모듈은 로컬(8GB)에서 실행하지 않는다는 전제로 작성되었으며, base.py의
 check_memory_preflight()(dense 8B 기준 하드코딩)는 MoE에 맞지 않아 호출하지 않고
@@ -88,7 +88,7 @@ class MoEFP8Quantizer(BaseQuantizer):
             "[MoE FP8] check_memory_preflight()는 dense 8B 기준이라 MoE에는 맞지 않아 건너뜁니다. "
             "%s는 FP16 기준 총 파라미터가 훨씬 큽니다 — RunPod A100 80GB+ 권장, "
             "필요 시 CPU 오프로딩용 시스템 RAM 100GB+ 확보. 자세한 내용은 "
-            "docs/runpod_serverless_plan.md 참고.",
+            "docs/runpod_plan.md 참고.",
             self.model_id,
         )
 
