@@ -1,0 +1,3 @@
+# RunPod Serverless 워커 의존성
+# vllm/vllm-openai 베이스 이미지에는 vllm/torch가 이미 포함되어 있으므로 runpod만 추가한다.
+runpod

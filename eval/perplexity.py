@@ -124,7 +124,11 @@ def load_awq():
 def load_gptq():
     from gptqmodel import GPTQModel
     from transformers import AutoTokenizer
-    path = str(QUANT_DIR / "MLP-KTLim--llama-3-Korean-Bllossom-8B_gptq")
+    # gptq_calib_experiment.py 등으로 만든 별도 태그 출력을 평가할 때 경로를 덮어쓸 수 있게 함
+    path = os.environ.get(
+        "GPTQ_MODEL_PATH",
+        str(QUANT_DIR / "MLP-KTLim--llama-3-Korean-Bllossom-8B_gptq"),
+    )
     tok = AutoTokenizer.from_pretrained(path)
     # GPTQModel.load returns a model with standard HF forward interface
     mdl = GPTQModel.load(path, device="cuda:0")
@@ -196,7 +200,7 @@ DISK_SIZE_MAP = {key: sz for key, _, sz, _ in MODELS}
 LABEL_MAP = {key: lbl for key, lbl, _, _ in MODELS}
 
 
-def _subprocess_worker(key, dataset, eval_tokens, queue):
+def _subprocess_worker(key, dataset, eval_tokens, max_len, stride, queue):
     """Runs inside a spawned process — gets a fresh CUDA context."""
     load_fn = LOAD_FN_MAP[key]
     label = LABEL_MAP[key]
@@ -212,11 +216,11 @@ def _subprocess_worker(key, dataset, eval_tokens, queue):
         log.info("Loaded in %.1fs  |  VRAM used: +%.2f GB", load_s, vram_delta)
 
         input_ids = load_eval_tokens(tokenizer, n=eval_tokens, dataset=dataset)
-        log.info("Eval tokens: %d  |  windows: %d", input_ids.size(0),
-                 math.ceil(input_ids.size(0) / STRIDE))
+        log.info("Eval tokens: %d  |  windows: %d  |  max_len=%d stride=%d",
+                 input_ids.size(0), math.ceil(input_ids.size(0) / stride), max_len, stride)
 
         t_eval = time.perf_counter()
-        ppl = compute_perplexity(model, input_ids)
+        ppl = compute_perplexity(model, input_ids, max_len=max_len, stride=stride)
         eval_s = round(time.perf_counter() - t_eval, 1)
 
         log.info("[%s] PPL=%.4f  eval=%.1fs", label, ppl, eval_s)
@@ -227,6 +231,8 @@ def _subprocess_worker(key, dataset, eval_tokens, queue):
             "load_time_s": load_s,
             "eval_time_s": eval_s,
             "vram_delta_gb": vram_delta,
+            "max_len": max_len,
+            "stride": stride,
         }
     except Exception as exc:
         log.error("[%s] FAILED: %s", label, exc, exc_info=True)
@@ -235,17 +241,17 @@ def _subprocess_worker(key, dataset, eval_tokens, queue):
     queue.put(result)
 
 
-def run_eval(key, dataset="wikitext2", eval_tokens=EVAL_TOKENS):
+def run_eval(key, dataset="wikitext2", eval_tokens=EVAL_TOKENS, max_len=MAX_LEN, stride=STRIDE):
     """Evaluate one model in an isolated subprocess for clean GPU state."""
     label = LABEL_MAP[key]
     log.info("=" * 60)
-    log.info("Evaluating: %s  [dataset=%s, tokens=%d]  (subprocess-isolated)",
-             label, dataset, eval_tokens)
+    log.info("Evaluating: %s  [dataset=%s, tokens=%d, max_len=%d, stride=%d]  (subprocess-isolated)",
+             label, dataset, eval_tokens, max_len, stride)
     log.info("=" * 60)
 
     ctx = mp.get_context("spawn")
     q = ctx.Queue()
-    p = ctx.Process(target=_subprocess_worker, args=(key, dataset, eval_tokens, q))
+    p = ctx.Process(target=_subprocess_worker, args=(key, dataset, eval_tokens, max_len, stride, q))
     p.start()
     p.join()
 
@@ -255,11 +261,12 @@ def run_eval(key, dataset="wikitext2", eval_tokens=EVAL_TOKENS):
     return q.get()
 
 
-def print_report(results, dataset="wikitext2", key_suffix=""):
+def print_report(results, dataset="wikitext2", key_suffix="", eval_tokens=EVAL_TOKENS,
+                  max_len=MAX_LEN, stride=STRIDE):
     ds_label = "wikitext-2 test" if dataset == "wikitext2" else "Korean Wikipedia"
     print("\n" + "=" * 76)
     print(f"PERPLEXITY BENCHMARK  —  {ds_label} (lower PPL = better)")
-    print(f"Eval config: {EVAL_TOKENS} tokens, window={MAX_LEN}, stride={STRIDE}")
+    print(f"Eval config: {eval_tokens} tokens, window={max_len}, stride={stride}")
     print("=" * 76)
     print(f"{'Model':<18} {'Disk':>9} {'PPL':>9} {'ΔPPL':>9} {'VRAM Δ':>8} {'Eval s':>8}")
     print("-" * 76)
@@ -300,12 +307,20 @@ def main():
                         help="Evaluation dataset (default: wikitext2)")
     parser.add_argument("--eval-tokens", type=int, default=EVAL_TOKENS,
                         help=f"Total tokens to evaluate (default: {EVAL_TOKENS})")
+    parser.add_argument("--max-len", type=int, default=MAX_LEN,
+                        help=f"Sliding-window context length (default: {MAX_LEN}). "
+                             "Increase to test whether short-context PPL is overestimated.")
+    parser.add_argument("--stride", type=int, default=STRIDE,
+                        help=f"Sliding-window stride (default: {STRIDE})")
     parser.add_argument("--merge", action="store_true",
                         help="Load existing results JSON and update with new results")
+    parser.add_argument("--tag", default="",
+                        help="Extra suffix appended to result keys, e.g. '_ctx1024' "
+                             "to keep multiple max-len runs side by side in one JSON")
     args = parser.parse_args()
 
     # Korean 결과는 _ko suffix로 별도 키에 저장해 두 언어 결과를 한 JSON에 공존
-    key_suffix = "_ko" if args.dataset == "korean_wiki" else ""
+    key_suffix = ("_ko" if args.dataset == "korean_wiki" else "") + args.tag
 
     results = {}
     if args.merge and RESULT_PATH.exists():
@@ -314,9 +329,11 @@ def main():
 
     for key in args.models:
         results[key + key_suffix] = run_eval(key, dataset=args.dataset,
-                                             eval_tokens=args.eval_tokens)
+                                             eval_tokens=args.eval_tokens,
+                                             max_len=args.max_len, stride=args.stride)
 
-    print_report(results, dataset=args.dataset, key_suffix=key_suffix)
+    print_report(results, dataset=args.dataset, key_suffix=key_suffix,
+                 eval_tokens=args.eval_tokens, max_len=args.max_len, stride=args.stride)
 
     RESULT_PATH.write_text(json.dumps(results, indent=2, ensure_ascii=False))
     log.info("Results saved → %s", RESULT_PATH)

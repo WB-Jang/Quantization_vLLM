@@ -20,6 +20,9 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 log = logging.getLogger(__name__)
 
 ALL_METHODS = ["awq", "gptq", "bnb", "fp8", "int8_w8a8", "aqlm", "squeezellm"]
+# MoE 계열은 로컬 8GB 불가(RunPod A100/H100 전용) — 기본 실행 대상(ALL_METHODS)에서는 제외하고
+# `--methods moe_fp8`로 명시했을 때만 실행되게 한다.
+MOE_METHODS = ["moe_fp8"]
 
 QUANTIZER_MAP = {
     "awq":       ("quantize.awq",        "AWQQuantizer"),
@@ -29,6 +32,7 @@ QUANTIZER_MAP = {
     "int8_w8a8": ("quantize.int8_w8a8",  "INT8W8A8Quantizer"),
     "aqlm":      ("quantize.aqlm",       "AQLMQuantizer"),
     "squeezellm":("quantize.squeezellm", "SqueezeLLMQuantizer"),
+    "moe_fp8":   ("quantize.moe_fp8",    "MoEFP8Quantizer"),
 }
 
 
@@ -166,10 +170,10 @@ def _download_results(session):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--methods", nargs="+", choices=ALL_METHODS, default=ALL_METHODS)
+    parser.add_argument("--methods", nargs="+", choices=ALL_METHODS + MOE_METHODS, default=ALL_METHODS)
     parser.add_argument("--skip-runpod", action="store_true", help="Run locally without creating a pod")
     parser.add_argument("--benchmark", action="store_true", help="Run vLLM inference benchmark after quantization")
-    parser.add_argument("--serve", choices=ALL_METHODS, help="Serve a single method via OpenAI-compatible API")
+    parser.add_argument("--serve", choices=ALL_METHODS + MOE_METHODS, help="Serve a single method via OpenAI-compatible API")
     args = parser.parse_args()
 
     if args.serve:

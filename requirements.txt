@@ -13,6 +13,7 @@ tqdm>=4.66.0
 # RunPod & SSH
 runpod>=1.7.0
 paramiko>=3.4.0
+requests>=2.31.0
 
 # Weight-only quantization
 autoawq>=0.2.7

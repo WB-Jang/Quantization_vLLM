@@ -172,3 +172,24 @@ docker compose run --rm eval-ppl \
 - 모델: [MLP-KTLim/llama-3-Korean-Bllossom-8B](https://huggingface.co/MLP-KTLim/llama-3-Korean-Bllossom-8B)
 - 캘리브레이션 데이터: [Salesforce/wikitext](https://huggingface.co/datasets/Salesforce/wikitext) (wikitext-2-raw-v1)
 - Perplexity 평가 데이터: wikitext-2 test split
+
+---
+
+## 진행 상황 업데이트
+
+1. **한국어 데이터셋 평가**: `eval/perplexity.py`가 `--dataset korean_wiki`(wikimedia/wikipedia ko)를
+   이미 지원. 여기에 `--max-len`/`--stride`/`--tag`를 추가해 컨텍스트 길이를 늘린 실험도
+   같은 JSON에 나란히 저장 가능하도록 확장.
+   ```bash
+   python eval/perplexity.py --dataset korean_wiki --merge
+   python eval/perplexity.py --max-len 1024 --stride 512 --tag _ctx1024 --merge
+   ```
+2. **양자화 방법별 PPL 이론 분석**: [`docs/quantization_theory.md`](docs/quantization_theory.md) —
+   비트폭 계층, AWQ의 activation-aware scaling, GPTQ의 desc_act=False/캘리브레이션 민감도 등
+   실제 `config.py`/`quantize/*.py` 파라미터에 근거한 분석.
+3. **GPTQ 캘리브레이션 실험**: `quantize/experiments/gptq_calib_experiment.py` — GPTQ만
+   LOCAL_MODE 기본값(128/512) 대신 원래 값(512/2048)으로, 필요시 `--desc-act`까지 켜서
+   재양자화 후 PPL을 비교해 "캘리브레이션 축소 vs 알고리즘 한계" 가설을 분리 검증.
+4. **더 큰 모델 / MoE RunPod Serverless 서빙**: `runpod_serverless/`(handler.py, Dockerfile) +
+   `serve/runpod_client.py`, MoE용 `quantize/moe_fp8.py` 추가. 자세한 아키텍처, RAM/VRAM
+   추정치, 남은 수동 배포 단계는 [`docs/runpod_serverless_plan.md`](docs/runpod_serverless_plan.md) 참고.

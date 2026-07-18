@@ -5,6 +5,7 @@ from .fp8 import FP8Quantizer
 from .int8_w8a8 import INT8W8A8Quantizer
 from .aqlm import AQLMQuantizer
 from .squeezellm import SqueezeLLMQuantizer
+from .moe_fp8 import MoEFP8Quantizer
 
 __all__ = [
     "AWQQuantizer",
@@ -14,4 +15,5 @@ __all__ = [
     "INT8W8A8Quantizer",
     "AQLMQuantizer",
     "SqueezeLLMQuantizer",
+    "MoEFP8Quantizer",
 ]
