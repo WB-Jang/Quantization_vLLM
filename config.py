@@ -13,7 +13,11 @@ _LOCAL = os.getenv("LOCAL_MODE", "0").strip().lower() in ("1", "true", "yes")
 
 @dataclass
 class ModelConfig:
-    model_id: str = "MLP-KTLim/llama-3-Korean-Bllossom-8B"
+    # MODEL_ID로 오버라이드 가능 — 기본 8B(로컬) 대신 더 큰 모델을 RunPod에서 돌릴 때 사용.
+    # 예: MODEL_ID="LGAI-EXAONE/EXAONE-3.5-32B-Instruct" python main.py --methods awq gptq fp8
+    model_id: str = field(
+        default_factory=lambda: os.getenv("MODEL_ID", "MLP-KTLim/llama-3-Korean-Bllossom-8B")
+    )
     output_base_dir: str = "./quantized_models"
     hf_token: str = field(default_factory=lambda: os.getenv("HF_TOKEN", ""))
 
@@ -22,10 +26,12 @@ class ModelConfig:
 class RunPodConfig:
     api_key: str = field(default_factory=lambda: os.getenv("RUNPOD_API_KEY", ""))
     # GPU options: "NVIDIA A100 80GB PCIe", "NVIDIA H100 80GB HBM3", "NVIDIA A100-SXM4-80GB"
-    gpu_type_id: str = "NVIDIA A100 80GB PCIe"
-    gpu_count: int = 1
-    container_disk_in_gb: int = 100
-    volume_in_gb: int = 200
+    gpu_type_id: str = field(default_factory=lambda: os.getenv("RUNPOD_GPU_TYPE_ID", "NVIDIA A100 80GB PCIe"))
+    gpu_count: int = field(default_factory=lambda: int(os.getenv("RUNPOD_GPU_COUNT", "1")))
+    # 32B급 모델은 FP16 원본(~64GB) + 여러 방식의 양자화 결과물을 동시에 담아야 해서
+    # 8B 기본값(100/200GB)보다 여유가 필요하다 — RUNPOD_DISK_GB/RUNPOD_VOLUME_GB로 오버라이드.
+    container_disk_in_gb: int = field(default_factory=lambda: int(os.getenv("RUNPOD_DISK_GB", "100")))
+    volume_in_gb: int = field(default_factory=lambda: int(os.getenv("RUNPOD_VOLUME_GB", "200")))
     image_name: str = "runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04"
     pod_name: str = "llama-korean-quantization"
     ssh_timeout: int = 300

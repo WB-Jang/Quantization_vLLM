@@ -141,7 +141,8 @@ def remote_serve(method: str, extra_pip: str = ""):
 
     gpt-oss처럼 이 프로젝트가 고정한 vllm/transformers 버전보다 최신이 필요한 모델은
     --remote-extra-pip으로 poetry.lock을 건드리지 않고 이번 세션에서만 상향 설치한다.
-    Pod은 포그라운드로 서버를 실행하며 블로킹된다(docker compose up serve와 동일한 동작).
+    Pod은 포그라운드로 서버를 실행하며 블로킹된다 — 다 쓰면 로컬에서 Ctrl+C로 종료해야
+    Pod도 함께 정리된다(안 그러면 계속 과금됨).
     """
     from runpod_connect import RunPodSession
 

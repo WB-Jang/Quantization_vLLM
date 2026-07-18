@@ -2,9 +2,8 @@
 RunPod Pod 기반 vLLM 서버 클라이언트.
 
 main.py --serve-remote로 띄운 Pod은 RunPod Serverless가 아니라 그냥 vLLM의 OpenAI 호환
-HTTP 서버를 Pod 위에서 돌리는 것이므로(docker-compose의 `serve` 서비스와 동일), 클라이언트도
-runsync/status 폴링 없이 표준 OpenAI 호환 엔드포인트(/v1/completions, /v1/chat/completions)를
-그냥 호출하면 된다.
+HTTP 서버를 Pod 위에서 돌리는 것이므로, 클라이언트도 runsync/status 폴링 없이 표준
+OpenAI 호환 엔드포인트(/v1/completions, /v1/chat/completions)를 그냥 호출하면 된다.
 
 호스트/포트 확인 방법 (둘 중 하나):
   1) RUNPOD_POD_HOST / RUNPOD_POD_PORT — main.py --serve-remote 실행 시 로그에 출력됨

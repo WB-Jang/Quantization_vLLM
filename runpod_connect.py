@@ -155,7 +155,8 @@ class RunPodSession:
         self._poetry_path_prefix = 'export PATH="$HOME/.local/bin:$PATH"; '
 
     def poetry_install(self, project_dir: str = "/root/quantization_project"):
-        """Dockerfile과 동일한 절차: gptqmodel은 torch가 이미 설치된 뒤 --no-build-isolation으로 설치.
+        """gptqmodel은 torch가 이미 설치된 뒤 --no-build-isolation으로 설치해야 해서
+        `poetry install`과 별도 스텝으로 분리한다 (SETUP.md "빠른 시작"의 로컬 설치 절차와 동일).
 
         Docker 이미지를 빌드/푸시하는 대신, 업로드된 pyproject.toml/poetry.lock으로 그 자리에서
         가상환경을 만든다 — RunPod 워커 하나 띄우는 데 이미지 빌드-푸시-풀을 거칠 필요가 없어 가볍다.

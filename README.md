@@ -10,7 +10,7 @@ vLLM으로 서빙하는 파이프라인. 로컬(RTX 4060 8GB / WSL2)과 RunPod A
 - 동일 모델을 6가지 양자화 포맷으로 변환
 - Perplexity(wikitext-2)로 품질 손실 정량 비교
 - vLLM OpenAI 호환 API 서버로 서빙
-- Docker + Poetry 기반 재현 가능한 환경
+- Poetry 기반 재현 가능한 환경 (Docker는 현재 제거됨 — vLLM 서빙 단계에서 재도입 예정)
 
 ---
 
@@ -58,17 +58,22 @@ vLLM으로 서빙하는 파이프라인. 로컬(RTX 4060 8GB / WSL2)과 RunPod A
 cp .env.example .env
 # .env에 HF_TOKEN 입력
 
-# 2. AWQ + GPTQ + FP8 양자화 (로컬 GPU)
-docker compose up quantize
+# 2. Poetry 의존성 설치
+poetry install --no-root --without gptq
+printf 'torch==2.6.0\ntorchvision==0.21.0\ntransformers==4.51.3\n' > /tmp/constraints.txt
+poetry run pip install --no-build-isolation -c /tmp/constraints.txt "gptqmodel>=2.0.0,<3.0.0"
 
-# 3. AWQ 모델 vLLM 서버 실행
-docker compose up serve
+# 3. AWQ + GPTQ + FP8 양자화 (로컬 GPU)
+LOCAL_MODE=1 poetry run python main.py --skip-runpod --methods awq gptq fp8
 
-# 4. Perplexity 평가
-docker compose run --rm eval-ppl
+# 4. AWQ 모델 vLLM 서버 실행
+poetry run python main.py --skip-runpod --serve awq
+
+# 5. Perplexity 평가
+poetry run python eval/perplexity.py
 ```
 
-> 상세 설치 및 설정은 [SETUP.md](SETUP.md) 참고.
+> 상세 설치, RunPod 원격 실행, Poetry 가상환경 관리는 [SETUP.md](SETUP.md) 참고.
 
 ---
 
@@ -78,8 +83,7 @@ docker compose run --rm eval-ppl
 |------|------|--------|
 | `HF_TOKEN` | HuggingFace 토큰 | 필수 |
 | `RUNPOD_API_KEY` | RunPod 키 (원격 실행 시) | — |
-| `METHODS` | 양자화 메서드 목록 | `awq gptq fp8` |
-| `METHOD` | 서빙 메서드 | `awq` |
+| `MODEL_ID` | 양자화 대상 모델 (더 큰 모델로 전환 시) | `MLP-KTLim/llama-3-Korean-Bllossom-8B` |
 | `LOCAL_MODE` | 로컬 소형 GPU 최적화 | `0` |
 
 **LOCAL_MODE=1** 시 캘리브레이션 자동 축소 (RTX 4060 8GB / WSL2 대응):
@@ -95,9 +99,8 @@ docker compose run --rm eval-ppl
 
 ```
 Quantization_vLLM/
-├── Dockerfile              # CUDA 12.4.1 + Python 3.11 + Poetry
-├── docker-compose.yml      # quantize / serve / benchmark / eval-ppl 서비스
-├── pyproject.toml          # 의존성 (torch cu124 버전 상한 포함)
+├── pyproject.toml          # 의존성 (torch cu124 버전 상한 포함) — Poetry로 직접 관리
+├── poetry.lock             # 고정된 의존성 버전
 ├── config.py               # 모델·RunPod·양자화 설정
 ├── main.py                 # 오케스트레이터 (양자화 + 로컬/원격 서빙 진입점)
 ├── runpod_connect.py       # RunPod Pod 생성/SSH/Poetry 설치 관리 (Docker 이미지 불필요)
@@ -154,22 +157,21 @@ bitsandbytes   0.49.2
 
 ---
 
-## Docker 서비스 목록
+## 명령어 모음 (Poetry)
 
 ```bash
-docker compose up quantize          # 양자화 (기본: awq gptq fp8)
-METHODS="fp8" docker compose up quantize
+poetry run python main.py --skip-runpod --methods awq gptq fp8   # 양자화 (로컬)
+poetry run python main.py --skip-runpod --serve awq              # vLLM API 서버 (로컬)
+poetry run python main.py --skip-runpod --methods awq gptq fp8 --benchmark  # 양자화 + 벤치마크
 
-docker compose up serve             # vLLM API 서버 (기본: awq)
-METHOD=gptq docker compose up serve
+poetry run python eval/perplexity.py                              # Perplexity 평가 (전체 모델)
+poetry run python eval/perplexity.py --models awq_int4 gptq_int4 --merge  # 특정 모델만 재측정
 
-docker compose up benchmark         # 양자화 + 추론 벤치마크
-
-docker compose run --rm eval-ppl    # Perplexity 평가 (전체 모델)
-docker compose run --rm eval-ppl \
-  poetry run python /app/eval/perplexity.py \
-  --models awq_int4 gptq_int4 --merge   # 특정 모델만 재측정
+poetry run python main.py --methods awq gptq fp8    # RunPod에서 실행 (--skip-runpod 없음)
+poetry run python main.py --serve-remote awq        # RunPod에서 서빙
 ```
+
+> Docker는 제거된 상태입니다. vLLM 서빙이 안정화되면 서빙 전용 이미지로 다시 도입할 예정입니다.
 
 ---
 
@@ -198,11 +200,15 @@ docker compose run --rm eval-ppl \
    재양자화 후 PPL을 비교해 "캘리브레이션 축소 vs 알고리즘 한계" 가설을 분리 검증.
 4. **더 큰 모델 / MoE RunPod 서빙**: `runpod_connect.py`가 Docker 이미지를 빌드/푸시하는
    대신 **Poetry로 그 자리에서 의존성을 설치**하도록 바뀌었다(`main.py --serve-remote`).
-   MoE 재양자화는 `quantize/moe_fp8.py`(Mixtral 등, nn.Linear 전문가 아키텍처 전용). "더 큰
-   모델" 후보는 **gpt-oss-20b**로 정했는데, 이 모델은 이미 MXFP4로 사전 양자화되어 있고
-   전문가 가중치가 nn.Linear가 아니라 커스텀 파라미터라 우리 파이프라인으로 재양자화할 수
-   없다 — 그래서 `quantize/gpt_oss.py`는 재양자화 없이 그대로 서빙만 한다. 아키텍처,
-   RAM/VRAM 추정치는 [`docs/runpod_plan.md`](docs/runpod_plan.md) 참고.
+   MoE 재양자화는 `quantize/moe_fp8.py`(Mixtral 등, nn.Linear 전문가 아키텍처 전용).
+   "더 큰 모델" 후보는 **LGAI-EXAONE/EXAONE-3.5-32B-Instruct**로 정했다 — dense
+   아키텍처라 코드 변경 없이 `MODEL_ID` 환경변수만 바꿔 기존 AWQ/GPTQ/FP8/INT8 파이프라인에
+   그대로 태울 수 있다(SETUP.md의 "더 큰 모델로 전환하기" 참고). gpt-oss-20b(`quantize/gpt_oss.py`)는
+   MoE + 이미 MXFP4로 사전 양자화된 별개 사례로 남겨뒀다(재양자화 없이 서빙만).
+   아키텍처/RAM/VRAM 추정치는 [`docs/runpod_plan.md`](docs/runpod_plan.md) 참고.
 5. **AutoAWQ → llmcompressor 교체**: autoawq가 deprecated되어 `quantize/awq.py`를
    llmcompressor의 `AWQModifier` 기반으로 재작성했다 (알고리즘은 동일, FP8/INT8과 동일한
    oneshot() 경로 공유).
+6. **Docker 완전 제거**: 로컬/RunPod 양쪽 모두 Poetry만으로 실행하도록 정리했다
+   (`Dockerfile`/`docker-compose.yml`/`.dockerignore` 삭제). vLLM 서빙이 안정화되면
+   서빙 전용 이미지로 Docker를 다시 도입할 예정 — 지금은 Poetry 명령을 그대로 쓰면 된다.
