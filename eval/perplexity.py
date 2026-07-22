@@ -16,9 +16,14 @@ import torch
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger(__name__)
 
-MODEL_ID = "MLP-KTLim/llama-3-Korean-Bllossom-8B"
-QUANT_DIR = Path("/app/quantized_models")
-RESULT_PATH = Path("/app/quantized_models/perplexity_results.json")
+# config.py를 import하지 않는다: `python eval/perplexity.py`로 실행하면 sys.path[0]이
+# eval/ 디렉터리가 되어(스크립트 자신의 위치) 프로젝트 루트의 config.py를 찾지 못한다.
+# 대신 __file__ 기준 상대 경로 + 동일한 MODEL_ID 환경변수 규약을 그대로 따른다.
+# 예전엔 Docker 컨테이너 경로(/app/quantized_models)가 하드코딩되어 있었는데, Docker를
+# 없앤 뒤에는 그 경로가 존재하지 않아 전부 실패했다 — 이제는 프로젝트 루트 기준 상대 경로.
+MODEL_ID = os.environ.get("MODEL_ID", "MLP-KTLim/llama-3-Korean-Bllossom-8B")
+QUANT_DIR = Path(__file__).resolve().parent.parent / "quantized_models"
+RESULT_PATH = QUANT_DIR / "perplexity_results.json"
 
 # Sliding-window settings: 512 tokens/window, stride 256
 # Total eval budget: 4096 tokens (fast but statistically sound)
