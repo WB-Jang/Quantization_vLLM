@@ -199,9 +199,14 @@ poetry run python main.py --serve-remote awq        # RunPod에서 서빙
 2. **양자화 방법별 PPL 이론 분석**: [`docs/quantization_theory.md`](docs/quantization_theory.md) —
    비트폭 계층, AWQ의 activation-aware scaling, GPTQ의 desc_act=False/캘리브레이션 민감도 등
    실제 `config.py`/`quantize/*.py` 파라미터에 근거한 분석.
-3. **GPTQ 캘리브레이션 실험**: `quantize/experiments/gptq_calib_experiment.py` — GPTQ만
-   LOCAL_MODE 기본값(128/512) 대신 원래 값(512/2048)으로, 필요시 `--desc-act`까지 켜서
-   재양자화 후 PPL을 비교해 "캘리브레이션 축소 vs 알고리즘 한계" 가설을 분리 검증.
+3. **GPTQ 캘리브레이션 실험 — 실측으로 원인 확정**: korean_wiki 평가에서 GPTQ INT4가
+   PPL 340.88로 완전히 깨지는 반면(영어 wikitext2에서는 14.76로 정상), **동일한 영어
+   캘리브레이션을 쓰는 AWQ INT4는 한국어에서도 12.04로 멀쩡**했다 — "영어 캘리브레이션이
+   한국어에 전반적으로 나쁘다"가 아니라 **GPTQ 알고리즘 자체가 캘리브레이션-평가 분포
+   불일치에 유독 취약**하다는 게 실측으로 확정됨. 다국어/도메인이 다른 곳에 GPTQ를
+   쓰려면 캘리브레이션 데이터를 배포 대상에 맞춰야 한다는 실무 시사점도 확인.
+   `quantize/experiments/gptq_calib_experiment.py`로 desc_act/캘리브레이션 크기를 바꿔
+   추가 검증 가능. 자세한 내용은 `docs/quantization_theory.md` 참고.
 4. **더 큰 모델 / MoE RunPod 서빙**: `runpod_connect.py`가 Docker 이미지를 빌드/푸시하는
    대신 **Poetry로 그 자리에서 의존성을 설치**하도록 바뀌었다(`main.py --serve-remote`).
    MoE 재양자화는 `quantize/moe_fp8.py`(Mixtral 등, nn.Linear 전문가 아키텍처 전용).
