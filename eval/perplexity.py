@@ -113,12 +113,12 @@ def load_base():
 
 
 def load_awq():
-    import llmcompressor  # registers compressed-tensors handler in transformers  # noqa: F401
     from transformers import AutoModelForCausalLM, AutoTokenizer
     path = str(QUANT_DIR / "MLP-KTLim--llama-3-Korean-Bllossom-8B_awq")
     tok = AutoTokenizer.from_pretrained(path)
-    # quantize/awq.py가 autoawq에서 llmcompressor(AWQModifier)로 바뀐 뒤로는 저장 포맷이
-    # compressed-tensors다 — FP8/INT8와 동일하게 llmcompressor를 먼저 import해 핸들러를 등록해야 한다.
+    # quantize/awq.py는 autoawq로 되돌렸다 (llmcompressor AWQModifier는 transformers>=4.53.0을
+    # 요구해 이 프로젝트의 고정 스택과 충돌 — docs/quantization_theory.md 참고).
+    # transformers가 config.quantization_config를 보고 autoawq 방식임을 자동 인식한다.
     mdl = AutoModelForCausalLM.from_pretrained(
         path,
         torch_dtype=torch.float16,

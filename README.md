@@ -18,7 +18,7 @@ vLLM으로 서빙하는 파이프라인. 로컬(RTX 4060 8GB / WSL2)과 RunPod A
 
 | 메서드 | 비트폭 | 구현 라이브러리 | 특징 |
 |--------|--------|----------------|------|
-| AWQ | W4A16 (INT4) | llmcompressor (AWQModifier) | Activation 기반 스케일 보정, 최고 품질 INT4 |
+| AWQ | W4A16 (INT4) | autoawq | Activation 기반 스케일 보정, 최고 품질 INT4 |
 | GPTQ | W4A16 (INT4) | gptqmodel | 레이어별 역 헤시안 최적화 |
 | FP8 Dynamic | W8A8 (FP8) | llmcompressor | 하드웨어 FP8 가속 (Ada Lovelace+) |
 | INT8 W8A8 | W8A8 (INT8) | llmcompressor | SmoothQuant, 가중치+활성화 동시 양자화 |
@@ -106,7 +106,7 @@ Quantization_vLLM/
 ├── runpod_connect.py       # RunPod Pod 생성/SSH/Poetry 설치 관리 (Docker 이미지 불필요)
 ├── quantize/
 │   ├── base.py             # BaseQuantizer (memory preflight, calibration, ATTN_IMPL)
-│   ├── awq.py              # llmcompressor AWQModifier (autoawq 대체)
+│   ├── awq.py              # autoawq 기반 (llmcompressor AWQModifier는 transformers>=4.53.0 요구 → 스택 충돌로 보류)
 │   ├── gptq.py
 │   ├── bnb.py
 │   ├── fp8.py
@@ -130,20 +130,24 @@ Quantization_vLLM/
 
 ```
 torch          2.6.0+cu124    # cu124 고정 — cu130 오염 방지
-transformers   4.51.3         # vllm 0.8.x와 검증된 조합
+transformers   4.51.3         # autoawq 마지막 호환 버전
 vllm           0.8.3
 gptqmodel      2.2.0          # <3.0.0 상한 필수
-llmcompressor  >=0.7.0        # AWQ/FP8/INT8 모두 이 라이브러리 하나로 처리 — AWQModifier는 0.7.0부터 존재
+autoawq        0.2.9
+llmcompressor  0.4.1
 bitsandbytes   0.49.2
 ```
 
 > **왜 상한이 필요한가?** gptqmodel 7.x는 torch 2.8+/transformers 5.x 세대라
-> vllm·llmcompressor와 공존 불가. 상한 없이 설치하면 pip가 cu130 빌드의
+> vllm·autoawq·llmcompressor와 공존 불가. 상한 없이 설치하면 pip가 cu130 빌드의
 > torch 2.12+를 끌어올려 전체 스택이 붕괴된다.
 >
-> **AWQ는 autoawq가 아니라 llmcompressor로 수행한다.** autoawq는 2025-05에 archived되어
-> 더 이상 유지보수되지 않는다(transformers 4.54+에서 import가 깨짐) — `quantize/awq.py`가
-> llmcompressor의 `AWQModifier`로 동일한 activation-aware scaling을 수행한다.
+> **AWQ는 (한때 llmcompressor로 교체를 시도했지만) autoawq로 되돌렸다.** autoawq는
+> 2025-05에 archived되어 유지보수되지 않지만, llmcompressor의 `AWQModifier`가 존재하는
+> 최소 버전(0.7.0)부터 `transformers>=4.53.0`을 요구해서 이 프로젝트가 고정한
+> transformers 4.51.x/vllm 0.8.x/gptqmodel 2.x 조합(GPTQ/FP8/INT8/BnB가 이미 검증된
+> 스택)과 정면으로 충돌한다. 스택 전체를 흔드는 대신 AWQ만 autoawq로 유지하기로
+> 결정했다 — 자세한 내용은 `docs/quantization_theory.md` 참고.
 
 ---
 
@@ -206,9 +210,13 @@ poetry run python main.py --serve-remote awq        # RunPod에서 서빙
    그대로 태울 수 있다(SETUP.md의 "더 큰 모델로 전환하기" 참고). gpt-oss-20b(`quantize/gpt_oss.py`)는
    MoE + 이미 MXFP4로 사전 양자화된 별개 사례로 남겨뒀다(재양자화 없이 서빙만).
    아키텍처/RAM/VRAM 추정치는 [`docs/runpod_plan.md`](docs/runpod_plan.md) 참고.
-5. **AutoAWQ → llmcompressor 교체**: autoawq가 deprecated되어 `quantize/awq.py`를
-   llmcompressor의 `AWQModifier` 기반으로 재작성했다 (알고리즘은 동일, FP8/INT8과 동일한
-   oneshot() 경로 공유).
+5. **AutoAWQ → llmcompressor 교체 시도 → 다시 autoawq로 롤백**: autoawq가 deprecated되어
+   `quantize/awq.py`를 llmcompressor의 `AWQModifier`로 교체했으나, 실제로 설치해보니
+   AWQModifier가 존재하는 최소 버전(llmcompressor 0.7.0)부터 `transformers>=4.53.0`을
+   요구해서 이 프로젝트가 고정한 transformers 4.51.x/vllm 0.8.x/gptqmodel 2.x 조합과
+   충돌함을 실측으로 확인했다. GPTQ/FP8/INT8/BnB가 이미 검증된 스택을 흔들지 않기 위해
+   AWQ만 autoawq로 되돌렸다 — 지금 당장은 동작하지만, autoawq는 여전히 unmaintained라는
+   점은 남아있는 리스크. `docs/quantization_theory.md`에 이 결정 배경을 기록해뒀다.
 6. **Docker 완전 제거**: 로컬/RunPod 양쪽 모두 Poetry만으로 실행하도록 정리했다
    (`Dockerfile`/`docker-compose.yml`/`.dockerignore` 삭제). vLLM 서빙이 안정화되면
    서빙 전용 이미지로 Docker를 다시 도입할 예정 — 지금은 Poetry 명령을 그대로 쓰면 된다.

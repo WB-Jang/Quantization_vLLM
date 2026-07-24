@@ -3,7 +3,7 @@
 vllm>=0.8.0,<0.9.0
 torch>=2.6.0,<2.7.0
 torchvision>=0.21.0,<0.22.0
-transformers>=4.51.1,<4.52.0  # vllm 0.8.x와 검증된 조합 유지
+transformers>=4.51.1,<4.52.0  # autoawq 호환(4.54+는 PytorchGELUTanh 제거) ∩ vllm 0.8.x
 datasets>=2.14.0
 accelerate>=0.34.0
 huggingface_hub>=0.24.0
@@ -16,13 +16,12 @@ paramiko>=3.4.0
 requests>=2.31.0
 
 # Weight-only quantization
+autoawq>=0.2.7
 gptqmodel>=2.0.0,<3.0.0
 bitsandbytes>=0.44.0
 
-# Weight+Activation quantization (FP8, INT8 W8A8, AWQ via AWQModifier)
-# AutoAWQ는 2025-05 archived → AWQ는 이제 llmcompressor의 AWQModifier로 수행 (quantize/awq.py)
-# AWQModifier는 0.7.0부터 존재 (0.4.1엔 없음 — 실측 확인됨)
-llmcompressor>=0.7.0
+# Weight+Activation quantization (FP8, INT8 W8A8)
+llmcompressor>=0.4.0
 
 # AQLM
 aqlm[gpu]>=1.1.6

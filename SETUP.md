@@ -122,6 +122,7 @@ cp .env.example .env
 | `LOCAL_SEQ_LEN` | LOCAL_MODE 시 시퀀스 길이 | `512` |
 | `RUNPOD_GPU_TYPE_ID` | RunPod Pod GPU 종류 | `NVIDIA A100 80GB PCIe` |
 | `RUNPOD_DISK_GB` / `RUNPOD_VOLUME_GB` | RunPod Pod 디스크/볼륨 크기 | `100` / `200` |
+| `AWQ_DISK_OFFLOAD` | AWQ 캘리브레이션 시 디스크 오프로딩 활성화 (`1`/`0`, 메모리 부족 최후 수단) | `0` |
 
 이 변수들은 `.env`에 넣어도 되고, 명령 앞에 붙여도 됩니다: `LOCAL_MODE=1 poetry run python main.py ...`
 
@@ -141,7 +142,7 @@ poetry run python main.py --skip-runpod --methods awq gptq fp8   # 특정 메서
 | 메서드 | 설명 | 로컬 가능 여부 |
 |---|---|---|
 | `bnb` | BitsAndBytes (NF4/FP4) — 캘리브레이션 불필요 | ✅ 항상 |
-| `awq` | Activation-aware Weight Quantization (4-bit, llmcompressor AWQModifier) | ✅ LOCAL_MODE=1 |
+| `awq` | Activation-aware Weight Quantization (4-bit, autoawq) | ✅ LOCAL_MODE=1 |
 | `gptq` | GPTQ (4-bit, calibration 기반) | ✅ LOCAL_MODE=1 |
 | `fp8` | FP8 Dynamic quantization (llmcompressor) | ✅ LOCAL_MODE=1 |
 | `int8_w8a8` | INT8 Weight+Activation (SmoothQuant) | ✅ LOCAL_MODE=1 |
@@ -177,9 +178,14 @@ quantized_models/
 LOCAL_MODE=1 poetry run python main.py --skip-runpod --methods awq fp8
 ```
 
-> AWQ는 llmcompressor 기반(`quantize/awq.py`)이라 FP8/INT8 W8A8과 동일하게
-> `device_map="auto"` + `max_memory`로 GPU/CPU 오프로딩을 자동 처리합니다. 별도 플래그가
-> 필요 없습니다 — 메모리가 부족하면 `LOCAL_MODE=1`로 캘리브레이션 자체를 줄이는 게 우선입니다.
+> AWQ는 autoawq 기반(`quantize/awq.py`)입니다 — llmcompressor의 AWQModifier로 교체를
+> 시도했으나 그 최소 버전(0.7.0)이 `transformers>=4.53.0`을 요구해 이 프로젝트가 고정한
+> vllm 0.8.x/gptqmodel 2.x 스택과 충돌해서 되돌렸습니다(`docs/quantization_theory.md` 참고).
+> 메모리가 부족하면 우선 `LOCAL_MODE=1`로 캘리브레이션을 줄이고, 그래도 안 되면 최후
+> 수단으로 `AWQ_DISK_OFFLOAD=1`(레이어별 디스크 오프로딩, 느림)을 씁니다:
+> ```bash
+> AWQ_DISK_OFFLOAD=1 LOCAL_MODE=1 poetry run python main.py --skip-runpod --methods awq
+> ```
 
 ---
 
@@ -376,7 +382,7 @@ Quantization_vLLM/
 ├── quantize/
 │   ├── base.py              #   - ATTN_IMPL: flash_attn 감지 → FA2 또는 SDPA 자동 선택
 │   │                        #   - check_memory_preflight(): 양자화 전 VRAM/RAM 사전 점검
-│   ├── awq.py                #  - llmcompressor AWQModifier (autoawq 대체)
+│   ├── awq.py                #  - autoawq 기반 (llmcompressor AWQModifier는 transformers 충돌로 보류)
 │   ├── gptq.py
 │   ├── bnb.py
 │   ├── fp8.py

@@ -40,8 +40,8 @@
 ## 3. 4비트 그룹 내부: AWQ < BnB NF4 < GPTQ (PPL 오름차순, 품질 내림차순)
 
 ### AWQ가 가장 우수한 이유
-- `quantize/awq.py`(현재는 llmcompressor의 `AWQModifier` 기반 — 예전 autoawq 패키지는
-  deprecated되어 교체했으나 알고리즘 자체는 동일): **activation-aware scaling** — 캘리브레이션 데이터로 각 채널의
+- `quantize/awq.py`(autoawq 기반. deprecated된 패키지지만, llmcompressor의 AWQModifier로
+  교체를 시도했다가 되돌렸다 — 아래 "구현 라이브러리 결정 기록" 참고): **activation-aware scaling** — 캘리브레이션 데이터로 각 채널의
   activation magnitude를 관찰해, "중요한"(salient) 채널의 가중치를 스케일 업한 뒤
   양자화하고 나중에 역스케일을 적용. 즉 양자화 손실이 큰 채널에 미리 보호막을 씌우는 방식.
 - 원 논문(Lin et al., 2023)의 핵심 주장이 정확히 이 벤치마크에서 재현됨: **AWQ는 GPTQ보다
@@ -86,6 +86,27 @@ LOCAL_MODE(128 samples/512 tokens)처럼 캘리브레이션이 축소된 환경�
 `gptq_calib_experiment.py`)로 GPTQ만 캘리브레이션을 원복해 재측정하면, 이 가설을
 정량적으로 검증할 수 있다 — GPTQ의 PPL이 AWQ 수준까지 좁혀지면 "캘리브레이션 축소"가
 주 원인이고, 여전히 크게 벌어져 있으면 "desc_act=False + 알고리즘 특성"이 주 원인이다.
+
+## 구현 라이브러리 결정 기록 — AWQ: autoawq vs llmcompressor
+
+autoawq는 2025-05에 archived되어 더 이상 유지보수되지 않는다. 이 문제를 해결하려고
+`quantize/awq.py`를 llmcompressor의 `AWQModifier`(GPTQ/FP8/INT8과 동일한 오픈소스 팀이
+유지보수)로 교체했으나, 실제로 설치해보니 **AWQModifier가 존재하는 최소 버전인
+llmcompressor 0.7.0부터 `transformers>=4.53.0`을 요구**한다는 게 실측으로 확인됐다.
+이 프로젝트는 GPTQ/FP8/INT8/BnB가 이미 검증된 조합(`transformers 4.51.x` / `vllm 0.8.x` /
+`gptqmodel 2.x`)으로 고정되어 있는데, 이 조합은 원래 autoawq 호환성 때문에 좁게 잡혀
+있던 것이었다(autoawq 마지막 호환 버전이 transformers 4.51.3). 결과적으로:
+
+- autoawq를 없애려던 이유(4.51.x 상한 완화)가, llmcompressor의 AWQModifier가 요구하는
+  더 높은 transformers 하한(4.53.0+)과 충돌해 오히려 스택 전체를 흔들어야 하는 상황이 됨
+- vllm 0.8.x/gptqmodel 2.x가 transformers 4.53+에서도 동작하는지는 검증되지 않은 상태
+- 검증된 나머지 4개 방식(GPTQ/FP8/INT8/BnB)을 불안정하게 만들 위험을 감수하기보다,
+  **AWQ만 autoawq로 되돌리는 쪽을 선택**했다 (`quantize/awq.py`, `pyproject.toml`)
+
+즉 지금 이 벤치마크의 AWQ 결과는 여전히 autoawq 기반이며, 위 "AWQ가 가장 우수한 이유"
+분석은 라이브러리 교체 여부와 무관하게 유효하다(알고리즘은 두 라이브러리에서 동일).
+transformers를 4.53+로 올릴 다른 계기(예: gpt-oss 지원 확장)가 생기면, 그때 vllm/gptqmodel
+호환성까지 함께 재검증하며 llmcompressor AWQModifier 교체를 다시 검토할 것.
 
 ## 참고 문헌
 - Lin et al., "AWQ: Activation-aware Weight Quantization for LLM Compression and Acceleration" (2023)
