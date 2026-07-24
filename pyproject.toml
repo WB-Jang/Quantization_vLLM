@@ -24,9 +24,10 @@ runpod = ">=1.7.0"
 paramiko = ">=3.4.0"
 requests = ">=2.31.0"
 bitsandbytes = ">=0.44.0"
-# AWQModifier가 여기 포함됨 (autoawq 패키지 대체) — 버전별로 import 경로가
+# AWQModifier가 여기 포함됨 (autoawq 패키지 대체) — 0.7.0 미만에는 awq 모듈 자체가 없다
+# (실측: 0.4.1엔 modifiers.awq/transform이 아예 없어 ImportError). 버전별로 import 경로가
 # llmcompressor.modifiers.awq 또는 .transform.awq로 갈리므로 quantize/awq.py가 둘 다 시도한다.
-llmcompressor = ">=0.4.0"
+llmcompressor = ">=0.7.0"
 aqlm = { version = ">=1.1.6", extras = ["gpu"] }
 # SqueezeLLM: install manually from source
 # squeezellm = { git = "https://github.com/SqueezeAILab/SqueezeLLM.git" }

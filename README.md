@@ -133,7 +133,7 @@ torch          2.6.0+cu124    # cu124 고정 — cu130 오염 방지
 transformers   4.51.3         # vllm 0.8.x와 검증된 조합
 vllm           0.8.3
 gptqmodel      2.2.0          # <3.0.0 상한 필수
-llmcompressor  0.4.1          # AWQ/FP8/INT8 모두 이 라이브러리 하나로 처리 (AWQModifier 포함)
+llmcompressor  >=0.7.0        # AWQ/FP8/INT8 모두 이 라이브러리 하나로 처리 — AWQModifier는 0.7.0부터 존재
 bitsandbytes   0.49.2
 ```
 
